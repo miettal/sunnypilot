@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+from collections import deque
 from numbers import Number
 
 from cereal import car, log
@@ -48,6 +49,9 @@ class Controls(ControlsExt):
     self.pm = messaging.PubMaster(['carControl', 'controlsState'] + self.pm_services_ext)
 
     self.steer_limited_by_safety = False
+    # recent torque commands: carOutput reflects a command from 1-2 frames ago, so comparing it only
+    # against the current command flags every normal command change as "limited by safety"
+    self.recent_torque_cmds = deque(maxlen=3)
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -194,7 +198,12 @@ class Controls(ControlsExt):
         self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
                                               STEER_ANGLE_SATURATION_THRESHOLD
       else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
+        self.recent_torque_cmds.append(CC.actuators.torque)
+        # only limited if the output matches none of the last few commands (true rate limit / clip),
+        # not just because carOutput lags the current command by a frame or two
+        self.steer_limited_by_safety = all(abs(t - CO.actuatorsOutput.torque) > 1e-2 for t in self.recent_torque_cmds)
+    else:
+      self.recent_torque_cmds.clear()
 
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency
