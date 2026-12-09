@@ -3,6 +3,7 @@ import math
 from cereal import log
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
+from openpilot.common.filter_simple import FirstOrderFilter
 
 
 class LatControlPID(LatControl):
@@ -13,6 +14,10 @@ class LatControlPID(LatControl):
                              pos_limit=self.steer_max, neg_limit=-self.steer_max)
     self.ff_factor = CP.lateralTuning.pid.kf
     self.get_steer_feedforward = CI.get_steer_feedforward_function()
+    # N-BOX: the desired steering angle moves ~0.3deg every 10ms frame (model/curvature noise), so the P
+    # term jumped more than Honda's 0.03/frame torque rate limit; the rate limiter then flagged
+    # steer_limited_by_safety and froze the integrator. Low-pass only the setpoint used for the error.
+    self.setpoint_filter = FirstOrderFilter(0., 0.05, dt, initialized=False) if CP.carFingerprint == "HONDA_NBOX_2G" else None
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay):
     pid_log = log.ControlsState.LateralPIDState.new_message()
@@ -21,6 +26,11 @@ class LatControlPID(LatControl):
 
     angle_steers_des_no_offset = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
     angle_steers_des = angle_steers_des_no_offset + params.angleOffsetDeg
+    if self.setpoint_filter is not None:
+      if active:
+        angle_steers_des = self.setpoint_filter.update(angle_steers_des)
+      else:
+        self.setpoint_filter.initialized = False
     error = angle_steers_des - CS.steeringAngleDeg
 
     pid_log.steeringAngleDesiredDeg = angle_steers_des
